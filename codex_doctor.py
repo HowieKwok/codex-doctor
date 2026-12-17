@@ -7,7 +7,6 @@
 
 用法：
     python codex_doctor.py
-    python codex_doctor.py --signup-date 2026-12-10
     python codex_doctor.py --no-color
 """
 import argparse
@@ -25,7 +24,7 @@ import sys
 import threading
 import urllib.request
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 STATUS_LABEL = {"PASS": "通过", "WARN": "警告", "FAIL": "不通过", "INFO": "提示"}
@@ -525,40 +524,6 @@ def build_optional_proxy_check(has_env_proxy, ws_off):
     return [Check("INFO", "桌面端代理兜底配置（可选）",
                   f"~/.codex/.env 含代理={has_env_proxy}；config.toml 设 supports_websockets=false={ws_off}",
                   "仅当桌面端出现 Reconnecting 1/5 / 等待网络 时才需要：在 ~/.codex/.env 写 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY=http://127.0.0.1:<mixed-port>（端口以 Clash Verge 设置里的混合端口为准，默认 7897），或在 config.toml 设 supports_websockets = false，然后彻底退出托盘重启")]
-
-
-def build_warmup_check(sources, signup_date, today):
-    checks = []
-    start, note = None, ""
-    signup_date = (signup_date or "").strip()
-    if signup_date:
-        try:
-            start = datetime.strptime(signup_date, "%Y-%m-%d").date()
-            note = "来自参数 --signup-date"
-        except ValueError:
-            checks.append(Check("WARN", "注册日期参数", f"--signup-date '{signup_date}' 无法解析",
-                                "改用 yyyy-MM-dd 格式，例如 --signup-date 2026-12-10"))
-    if start is None and sources:
-        first = min(sources, key=lambda s: s[1])
-        t = first[1]
-        start = t.date() if isinstance(t, datetime) else t
-        note = "自动推测自 " + first[0]
-    if start is None:
-        checks.append(Check("INFO", "养号时长", "本机没有可推测的痕迹，且未传 --signup-date",
-                            "用注册当天日期重跑：--signup-date yyyy-MM-dd（例如 --signup-date 2026-12-10）"))
-        return checks
-    days = (today - start).days
-    if days < 0:
-        checks.append(Check("WARN", "养号时长", f"起始日 {start:%Y-%m-%d} 晚于今天 {today:%Y-%m-%d}（{note}）",
-                            "检查 --signup-date 是否填错，或系统日期是否正确"))
-    elif days < 7:
-        checks.append(Check("WARN", "养号时长", f"已过 {days} 天（起始日 {start:%Y-%m-%d}，{note}）",
-                            f"还差 {7 - days} 天满 7 天：先每天正常对话几次，满 7–14 天再订阅；期间别换节点、别上脚本"))
-    elif days < 14:
-        checks.append(Check("PASS", "养号时长", f"已过 {days} 天（起始日 {start:%Y-%m-%d}，{note}）；已满 7 天下限，养到 14 天更稳"))
-    else:
-        checks.append(Check("PASS", "养号时长", f"已过 {days} 天（起始日 {start:%Y-%m-%d}，{note}）；已过 14 天建议期"))
-    return checks
 
 
 def _clean_text(s):
@@ -1100,60 +1065,6 @@ def collect_codex_proxy():
     return has_env, ws_off
 
 
-def _created_ts(path):
-    """近似"开始使用"时间戳：macOS 用 birthtime，Windows 用 ctime(创建时间)，Linux 无创建时间退回 mtime"""
-    st = path.stat()
-    birth = getattr(st, "st_birthtime", None)
-    if birth:
-        return float(birth)
-    if os.name == "nt":
-        return float(st.st_ctime)
-    return float(st.st_mtime)
-
-
-def collect_warmup_sources():
-    """收集本机可推测"开始使用"的痕迹（最早优先）；真实注册日请用 --signup-date"""
-    home = Path.home()
-    cands = [
-        (".codex/auth.json", home / ".codex" / "auth.json"),
-        (".codex 目录", home / ".codex"),
-        (".codex/sessions", home / ".codex" / "sessions"),
-    ]
-    system = platform.system()
-    if system == "Windows":
-        appdata = os.environ.get("APPDATA")
-        local = os.environ.get("LOCALAPPDATA")
-        if appdata:
-            cands.append(("APPDATA\\Codex", Path(appdata) / "Codex"))
-            cands.append(("APPDATA\\OpenAI", Path(appdata) / "OpenAI"))
-        if local:
-            cands.append(("LOCALAPPDATA\\OpenAI", Path(local) / "OpenAI"))
-            cands.append(("LOCALAPPDATA\\Codex", Path(local) / "Codex"))
-            pk = Path(local) / "Packages"
-            if pk.is_dir():
-                for p in sorted(pk.glob("OpenAI*")):
-                    cands.append(("Store 包 " + p.name, p))
-    elif system == "Darwin":
-        sup = home / "Library" / "Application Support"
-        cands.append(("Application Support/Codex", sup / "Codex"))
-        cands.append(("Application Support/OpenAI", sup / "OpenAI"))
-    else:
-        cfg = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config")))
-        data = Path(os.environ.get("XDG_DATA_HOME", str(home / ".local" / "share")))
-        cands.append(("~/.config/Codex", cfg / "Codex"))
-        cands.append(("~/.config/OpenAI", cfg / "OpenAI"))
-        cands.append(("~/.local/share/OpenAI", data / "OpenAI"))
-    sources = []
-    for label, p in cands:
-        try:
-            if p.exists():
-                sources.append((label, datetime.fromtimestamp(_created_ts(p))))
-        except Exception:
-            continue
-    sources.sort(key=lambda s: s[1])
-    return sources
-
-
 # ======================= 主流程 =======================
 
 def enable_ansi_windows():
@@ -1189,7 +1100,6 @@ def main(argv=None):
         pass
     parser = argparse.ArgumentParser(
         description="ChatGPT / Codex 环境自检（只读脚本：不写文件、不改配置，仅读取配置并发起只读查询）")
-    parser.add_argument("--signup-date", default="", help="ChatGPT 账号注册日期 yyyy-MM-dd；不填则按本机最早痕迹推测")
     parser.add_argument("--no-color", action="store_true", help="关闭彩色输出")
     args = parser.parse_args(argv)
 
@@ -1221,15 +1131,8 @@ def main(argv=None):
     packages, running = collect_apps(proc_result)
     auth_exists, auth_mtime, auth_text = collect_auth()
     has_env_proxy, ws_off = collect_codex_proxy()
-    sources = collect_warmup_sources()
 
     exit_ip = geo.get("query") if geo and geo.get("query") else "上面的出口 IP"
-    warm_extras = []
-    if sources and not args.signup_date.strip():
-        src_line = "        · 本机痕迹（最早优先）：" + "；".join(f"{label}={t:%Y-%m-%d}" for label, t in sources)
-        if is_linux:
-            src_line += "（Linux 无创建时间，按修改时间近似，建议改用 --signup-date）"
-        warm_extras.append(src_line)
 
     sections = [
         ("第 1 步 · 网络出口（Clash Verge / TUN / 出口 IP / DNS / 时区）",
@@ -1238,24 +1141,21 @@ def main(argv=None):
          + build_dns_checks(resolved_ip, tun_dns)
          + [Check("INFO", "DNS / WebRTC 浏览器端复核", "脚本只能做本地近似判断",
                   f"Chrome 打开 https://browserleaks.com/dns 应不出现国内运营商 DNS；打开 https://browserleaks.com/webrtc 公网 IP 应等于 {exit_ip}")]
-         + build_clock_check(clock_delta), []),
-        ("第 1~3 步 · Chrome 浏览器环境", build_chrome_checks(chrome_exists, app_locale, profiles, webrtc_policy), []),
+         + build_clock_check(clock_delta)),
+        ("第 1~3 步 · Chrome 浏览器环境", build_chrome_checks(chrome_exists, app_locale, profiles, webrtc_policy)),
         ("第 3 步补充 · ChatGPT 桌面应用 / Codex 认证（手机号验证）",
          build_app_checks(packages, running, is_linux) + build_auth_check(auth_exists, auth_mtime, auth_text)
-         + build_optional_proxy_check(has_env_proxy, ws_off), []),
-        ("养号时长", build_warmup_check(sources, args.signup_date, date.today()), warm_extras),
+         + build_optional_proxy_check(has_env_proxy, ws_off)),
     ]
 
     all_checks = []
-    for title, checks, extras in sections:
+    for title, checks in sections:
         print("")
         print(f"=== {title} ===")
         for chk in checks:
             for line in format_check(chk, use_color):
                 print(line)
             all_checks.append(chk)
-        for line in extras:
-            print(line)
 
     print("")
     print("=== 人工确认项（脚本无法自动校验）===")

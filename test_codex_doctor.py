@@ -5,7 +5,7 @@ import platform
 import subprocess
 import sys
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import codex_doctor as cd
@@ -621,53 +621,6 @@ class TestAppAuthOptionalChecks(unittest.TestCase):
         self.assertIn("HTTP_PROXY", checks[0].fix)
 
 
-class TestWarmup(unittest.TestCase):
-    TODAY = date(2026, 12, 17)
-
-    def warm(self, sources=None, signup_date=None):
-        return cd.build_warmup_check(sources or [], signup_date, self.TODAY)
-
-    def test_day_boundaries(self):
-        self.assertEqual(self.warm(signup_date="2026-12-17")[0].status, "WARN")  # 0 天
-        c = self.warm(signup_date="2026-12-11")[0]  # 6 天
-        self.assertEqual(c.status, "WARN")
-        self.assertIn("还差 1 天", c.fix)
-        self.assertEqual(self.warm(signup_date="2026-12-10")[0].status, "PASS")  # 7 天
-        self.assertEqual(self.warm(signup_date="2026-12-04")[0].status, "PASS")  # 13 天
-        self.assertEqual(self.warm(signup_date="2026-12-03")[0].status, "PASS")  # 14 天
-
-    def test_future_date_warns_without_negative(self):
-        checks = self.warm(signup_date="2026-12-25")
-        self.assertEqual(checks[0].status, "WARN")
-        self.assertIn("晚于今天", checks[0].detail)
-        self.assertNotIn("还差", checks[0].fix)
-
-    def test_invalid_signup_date(self):
-        checks = self.warm(signup_date="2026/12/10")
-        self.assertEqual(status_of(checks, "注册日期参数"), "WARN")
-        self.assertEqual(status_of(checks, "养号时长"), "INFO")
-
-    def test_auto_infer_uses_earliest_source(self):
-        sources = [("较新痕迹", datetime(2026, 12, 1)), ("最早痕迹", datetime(2026, 11, 20))]
-        checks = self.warm(sources=sources)
-        c = checks[0]
-        self.assertEqual(c.status, "PASS")
-        self.assertIn("自动推测自 最早痕迹", c.detail)
-        self.assertIn("2026-11-20", c.detail)
-
-    def test_signup_date_overrides_sources(self):
-        sources = [("最早痕迹", datetime(2026, 11, 20))]
-        c = self.warm(sources=sources, signup_date="2026-12-16")[0]
-        self.assertEqual(c.status, "WARN")
-        self.assertIn("来自参数 --signup-date", c.detail)
-
-    def test_no_sources_no_param(self):
-        checks = self.warm()
-        self.assertEqual(len(checks), 1)
-        self.assertEqual(checks[0].status, "INFO")
-        self.assertIn("--signup-date", checks[0].fix)
-
-
 class TestRenderAndSource(unittest.TestCase):
     def test_format_check(self):
         self.assertEqual(cd.format_check(cd.Check("PASS", "n", "d")), ["[通过] n — d"])
@@ -695,8 +648,7 @@ class TestRenderAndSource(unittest.TestCase):
     def test_output_strings_are_gbk_encodable(self):
         # 输出文案需能被 GBK 编码（Windows cp936 控制台不乱码）
         samples = list(cd.MANUAL_ITEMS) + [cd.STATUS_LABEL[k] for k in cd.STATUS_LABEL]
-        for c in (cd.build_clash_checks([], None, None, []) + cd.build_geo_checks(None, "", True)
-                  + cd.build_warmup_check([], "2026-12-16", date(2026, 12, 17))):
+        for c in (cd.build_clash_checks([], None, None, []) + cd.build_geo_checks(None, "", True)):
             samples += cd.format_check(c)
         for s in samples:
             s.encode("gbk")
@@ -706,7 +658,6 @@ class TestRenderAndSource(unittest.TestCase):
         self.assertTrue(cd._preferred_output_encoding().startswith("cp"))
 
     def test_every_warn_fail_has_fix(self):
-        today = date(2026, 12, 17)
         all_checks = []
         all_checks += cd.build_clash_checks([], None, None, [])
         all_checks += cd.build_geo_checks(make_geo(country="Japan", countryCode="JP", hosting=True, proxy=True),
@@ -719,9 +670,6 @@ class TestRenderAndSource(unittest.TestCase):
         all_checks += cd.build_app_checks([], 0, False)
         all_checks += cd.build_auth_check(False, None, None)
         all_checks += cd.build_auth_check(True, None, "bad")
-        all_checks += cd.build_warmup_check([], "2026-12-17", today)
-        all_checks += cd.build_warmup_check([], "bad", today)
-        all_checks += cd.build_warmup_check([], "2026-12-25", today)
         bad = [c for c in all_checks if c.status in ("WARN", "FAIL")]
         self.assertGreater(len(bad), 10)
         for c in bad:
@@ -745,8 +693,8 @@ class TestCli(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, "--help"], capture_output=True,
                            encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("--signup-date", p.stdout)
         self.assertIn("--no-color", p.stdout)
+        self.assertNotIn("--signup-date", p.stdout)
 
     def test_main_end_to_end_all_pass(self):
         import contextlib
@@ -755,7 +703,6 @@ class TestCli(unittest.TestCase):
         good_profiles = {"Default": {"intl": {"accept_languages": "en-US,en"},
                                      "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}}}
         tz = "Eastern Standard Time" if platform.system() == "Windows" else "America/New_York"
-        signup = (date.today() - timedelta(days=20)).isoformat()
         with mock.patch.object(cd, "collect_processes", return_value=(True, ["clash-verge.exe", "verge-mihomo.exe"])), \
              mock.patch.object(cd, "read_clash_files", return_value=(GOOD_VERGE, GOOD_RT)), \
              mock.patch.object(cd, "collect_adapters", return_value=(True, GOOD_ADAPTERS)), \
@@ -768,11 +715,10 @@ class TestCli(unittest.TestCase):
              mock.patch.object(cd, "collect_apps", return_value=([("OpenAI.Codex", "")], 2)), \
              mock.patch.object(cd, "collect_auth",
                                return_value=(True, datetime(2026, 12, 17, 14, 0), '{"tokens": {"access_token": "SECRET"}}')), \
-             mock.patch.object(cd, "collect_codex_proxy", return_value=(False, False)), \
-             mock.patch.object(cd, "collect_warmup_sources", return_value=[]):
+             mock.patch.object(cd, "collect_codex_proxy", return_value=(False, False)):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = cd.main(["--signup-date", signup, "--no-color"])
+                rc = cd.main(["--no-color"])
         out = buf.getvalue()
         self.assertEqual(rc, 0)
         self.assertIn("警告 0 项 / 不通过 0 项", out)
